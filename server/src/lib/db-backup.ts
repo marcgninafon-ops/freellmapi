@@ -11,7 +11,7 @@ const MAGIC = Buffer.from('FAPIBK1\0');
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 30 * 1000;
 const PLACEHOLDER_KEY = 'replace-with-64-char-hex';
-const SQLITE_HEADER = Buffer.from('SQLite format 3\\0', 'binary');
+const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'binary');
 
 export interface DbBackupResult {
   ok: boolean;
