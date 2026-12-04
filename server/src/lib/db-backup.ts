@@ -11,6 +11,7 @@ const MAGIC = Buffer.from('FAPIBK1\0');
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 30 * 1000;
 const PLACEHOLDER_KEY = 'replace-with-64-char-hex';
+const SQLITE_HEADER = Buffer.from('SQLite format 3\\0', 'binary');
 
 export interface DbBackupResult {
   ok: boolean;
@@ -222,6 +223,28 @@ let lastUploadedSha256: string | null = null;
 
 const sha256 = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex');
 
+function assertSqliteDatabase(buf: Buffer): void {
+  if (buf.length < 100 || !buf.subarray(0, SQLITE_HEADER.length).equals(SQLITE_HEADER)) {
+    throw new Error('backup payload is not a valid SQLite database file');
+  }
+}
+
+/** Verify remote writes by downloading the exact object again. A successful
+ * upload response alone does not prove that the configured restore URL serves
+ * the bytes we just committed (permissions, wrong branch/path and stale CDN
+ * responses can all make a backup appear successful but unusable). */
+async function verifyRemoteWrite(target: string, expected: Buffer): Promise<void> {
+  if (!isHttpTarget(target)) return;
+  const delays = [0, 1_000, 2_000, 4_000];
+  for (const delay of delays) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    const actual = await readTarget(target);
+    if (actual && sha256(actual) === sha256(expected)) return;
+  }
+  throw new Error('remote backup verification failed: downloaded bytes do not match the uploaded backup');
+}
+
+
 /** Test hook: forget the boot state between cases. */
 export function _resetDbBackupStateForTesting(): void {
   bootedWithoutBackup = false;
@@ -243,6 +266,7 @@ export async function restoreDbBackupIfNeeded(dbPath = getDefaultDbPath()): Prom
   let restored: Buffer;
   try {
     restored = gunzipSync(decryptBackup(payload));
+    assertSqliteDatabase(restored);
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`could not restore SQLite backup from ${target}: ${detail}`);
@@ -286,8 +310,10 @@ export async function backupDbNow(db: Db, dbPath = getDefaultDbPath()): Promise<
   }
 
   const plain = fs.readFileSync(dbPath);
+  assertSqliteDatabase(plain);
   const payload = encryptBackup(gzipSync(plain));
   await writeTarget(target, payload);
+  await verifyRemoteWrite(target, payload);
   lastUploadedSha256 = sha256(payload);
   console.log(`[db-backup] uploaded ${plain.length} bytes to ${target}`);
   return { ok: true, target, bytes: plain.length };
